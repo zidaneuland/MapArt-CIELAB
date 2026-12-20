@@ -322,7 +322,7 @@ A complete image-to-map-art converter can run inside an unmodified Minecraft wor
 The experiments confirm three points. First, Euclidean distance in CIELAB is a better selection criterion than in RGB, with a 3--23\% lower mean error. Second, the staircase palette is the most effective single improvement, especially for bright and near-neutral images whose colors lie outside the flat palette. Third, error diffusion is a trade-off rather than a uniform improvement: it improves accuracy at viewing distance but adds noise, and simple vector operations applied to the error (projection onto the lightness axis and limiting its length, the latter using an integer Newton square root) let the user choose where on that trade-off the result should lie. Future work includes a perceptually weighted distance, height-constrained staircasing, and support for images that span several maps.
 
 \section*{Source Code}
-The data pack, the Python tools, the experiment results and the LaTeX source of this paper are available at \colorbox{yellow}{\url{https://github.com/[username]/mapart-cielab}}.
+The data pack, the Python tools, the experiment results and the LaTeX source of this paper are available at {\url{https://github.com/zidaneuland/MapArt-CIELAB}}.
 
 \section*{Acknowledgment}
 The author thanks the lecturers of IF2123 Linear Algebra and Geometry at Institut Teknologi Bandung for the course material and for the opportunity to write this paper.
