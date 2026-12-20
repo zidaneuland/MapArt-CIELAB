@@ -1,0 +1,356 @@
+\documentclass[conference,a4paper]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage{url}
+\usepackage{xcolor}
+
+\graphicspath{{gambar/}}
+\DeclareMathOperator*{\argmin}{argmin}
+\newcommand{\vect}[1]{\mathbf{#1}}
+\newcommand{\Lab}[1]{#1^{*}}
+
+\begin{document}
+
+\title{In-Game Image-to-Map Art Conversion in Minecraft: Vector Distance-Based Color Quantization in CIELAB Space Using Command Blocks}
+
+\author{\IEEEauthorblockN{Zidane Uland Fakhry -- 13525132}
+\IEEEauthorblockA{Program Studi Teknik Informatika\\
+Sekolah Teknik Elektro dan Informatika\\
+Institut Teknologi Bandung, Jl. Ganesha 10 Bandung 40132, Indonesia\\
+13525132@std.stei.itb.ac.id, zidane.uland@gmail.com}}
+
+\maketitle
+
+\begin{abstract}
+Minecraft map art reproduces an image on an in-game map by placing blocks whose fixed map colors approximate the image pixels. Converting an image into map art is a color quantization problem: every pixel must be assigned to the closest color in a small palette. This paper presents a converter whose numerical core runs entirely inside Minecraft: Java Edition 26.3 as a data pack of command functions. Pixels are converted from sRGB to CIELAB through a 256-entry gamma lookup table, a $3\times3$ matrix--vector product computed with 32-bit integer scoreboard arithmetic, and a 4001-entry lookup table for the CIELAB transfer function. Each pixel is then mapped to the palette color with the smallest squared Euclidean distance, optionally followed by Floyd--Steinberg error diffusion in which the quantization error is treated as a vector, projected onto the lightness axis, or limited in length using an integer square root obtained by Newton iteration. Experiments on three images show that fixed-point conversion deviates from double-precision conversion by at most 1.22~$\Delta E$ (mean $\le 0.16~\Delta E$), that matching in CIELAB lowers the mean error by 3--23\% compared with matching in RGB, and that the three-level staircase palette lowers it by 10--37\% compared with a flat palette. Error diffusion trades per-pixel accuracy and chroma noise for accuracy at viewing distance; the lightness projection reduces chroma noise by a factor of three to five.
+\end{abstract}
+
+\begin{IEEEkeywords}
+CIELAB, color quantization, Euclidean distance, fixed-point arithmetic, linear transformation, Minecraft map art.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Minecraft is a sandbox game in which the world is made of cubic blocks. One of its items, the map, shows a top-down view of the terrain in which every block column is drawn as a single pixel. Because each block type is drawn with a fixed color, players can deliberately arrange blocks so that the map shows a picture. Such pictures are known as \emph{map art}. A single map covers $128\times128$ blocks and therefore displays an image of $128\times128$ pixels~\cite{mcmap}.
+
+Building map art requires deciding, for every pixel of the source image, which block to place. The set of available colors is small: about sixty base colors, each of which can appear in three brightness levels depending on the height of the block relative to its northern neighbor~\cite{mcmap}. Choosing a block is therefore an instance of \emph{color quantization}, the classic problem of representing an image with a limited palette~\cite{heckbert}. When colors are viewed as vectors in a three-dimensional space, the natural choice is the palette color with the smallest distance to the pixel color. The quality of the result then depends on which space and which distance are used.
+
+Existing map art tools perform this computation outside the game and output a schematic or a list of blocks. This paper takes a different approach: the color conversion and the nearest-color search are carried out by the game itself, using only the command system that is available in an unmodified game. The command system offers 32-bit integer variables (\emph{scoreboards}), a hierarchical data store, and functions that can be invoked from a command block~\cite{mcfunc,mcscore}. It offers no floating-point arithmetic and no square root. The work therefore also serves as a demonstration that the linear algebra behind perceptual color matching (a matrix--vector product, a Euclidean norm, and a projection) can be expressed in fixed-point integer arithmetic with a controlled error.
+
+The contributions of this paper are: (1) a fixed-point formulation of the sRGB-to-CIELAB conversion that fits in 32-bit integers, (2) an in-game implementation of nearest-color search and of Floyd--Steinberg error diffusion with two variants based on vector projection and on vector length limiting, and (3) a quantitative comparison of RGB versus CIELAB matching, flat versus staircase palettes, and the dithering variants.
+
+\section{Theoretical Foundations}
+
+\subsection{Vectors and Euclidean Distance}
+A vector in the Euclidean space $\mathbb{R}^3$ is an ordered triple $\vect{u} = (u_1, u_2, u_3)$. The Euclidean norm and the distance between two vectors are defined by~\cite{anton,munir}
+\begin{equation}
+\|\vect{u}\| = \sqrt{\vect{u}\cdot\vect{u}}, \qquad d(\vect{u},\vect{v}) = \|\vect{u}-\vect{v}\|.
+\label{eq:norma}
+\end{equation}
+Because the square root is monotonically increasing, the vector that minimizes $d$ also minimizes $d^2$, so a nearest-neighbor search can compare squared distances and never needs a square root. The orthogonal projection of $\vect{u}$ onto a unit vector $\vect{e}$ is $(\vect{u}\cdot\vect{e})\,\vect{e}$; projecting onto a coordinate axis simply keeps one component and sets the others to zero. Scaling a vector by a positive scalar $k$ preserves its direction and multiplies its norm by $k$.
+
+\subsection{Linear Transformation from sRGB to CIE XYZ}
+Image files store colors in the sRGB space as integer components $C \in \{0,\dots,255\}$. These values are gamma-encoded. The sRGB standard~\cite{srgb} first maps every component to a linear-light value $C_{\mathrm{lin}} \in [0,1]$:
+\begin{equation}
+C_{\mathrm{lin}} =
+\begin{cases}
+\left(\dfrac{c+0.055}{1.055}\right)^{2.4}, & c > 0.04045,\\[2mm]
+\dfrac{c}{12.92}, & c \le 0.04045,
+\end{cases}
+\label{eq:gamma}
+\end{equation}
+where $c = C/255$. Linear RGB is then converted to the CIE XYZ space by a linear transformation, i.e., a multiplication by a constant $3\times3$ matrix~\cite{srgb,lindbloom}:
+\begin{equation}
+\begin{bmatrix} X\\ Y\\ Z \end{bmatrix} = \vect{M}
+\begin{bmatrix} R_{\mathrm{lin}}\\ G_{\mathrm{lin}}\\ B_{\mathrm{lin}} \end{bmatrix},
+\label{eq:matriks}
+\end{equation}
+where, for the D65 white point,
+\begin{equation*}
+\vect{M} = \begin{bmatrix}
+0.4124564 & 0.3575761 & 0.1804375\\
+0.2126729 & 0.7151522 & 0.0721750\\
+0.0193339 & 0.1191920 & 0.9503041
+\end{bmatrix}.
+\end{equation*}
+Each row of $\vect{M}$ is a dot product with the linear RGB vector, so the transformation costs nine multiplications and six additions.
+
+\subsection{CIELAB Color Space and Color Difference}
+Equal Euclidean distances in RGB or XYZ do not correspond to equal perceived differences. The CIELAB space was designed by the CIE to be approximately perceptually uniform~\cite{cie}. With the D65 reference white $(X_n, Y_n, Z_n) = (0.95047, 1, 1.08883)$ it is defined by
+\begin{align}
+\Lab{L} &= 116\, f\!\left(\frac{Y}{Y_n}\right) - 16, \label{eq:L}\\
+\Lab{a} &= 500 \left[ f\!\left(\frac{X}{X_n}\right) - f\!\left(\frac{Y}{Y_n}\right) \right], \label{eq:a}\\
+\Lab{b} &= 200 \left[ f\!\left(\frac{Y}{Y_n}\right) - f\!\left(\frac{Z}{Z_n}\right) \right], \label{eq:b}
+\end{align}
+where
+\begin{equation*}
+f(t) =
+\begin{cases}
+t^{1/3}, & t > \left(\frac{6}{29}\right)^{3},\\[1mm]
+\dfrac{t}{3\left(\frac{6}{29}\right)^{2}} + \dfrac{4}{29}, & \text{otherwise}.
+\end{cases}
+\end{equation*}
+$\Lab{L}$ is lightness, while $\Lab{a}$ (green--red) and $\Lab{b}$ (blue--yellow) carry chromatic information. The CIE 1976 color difference $\Delta E^{*}_{ab}$ is simply the Euclidean distance between two CIELAB vectors~\cite{cie}. More elaborate formulas such as CIEDE2000 weight the three components differently~\cite{ciede2000}, but $\Delta E^{*}_{ab}$ keeps the geometric interpretation used throughout this paper. A difference of about 2.3 is commonly cited as just noticeable~\cite{sharma}.
+
+\subsection{Color Quantization and Error Diffusion}
+Given a palette $\{\vect{p}_1,\dots,\vect{p}_n\}$ and a pixel color $\vect{v}$, nearest-color quantization chooses
+\begin{equation}
+i^{*} = \argmin_{i} \|\vect{v} - \vect{p}_i\|^2.
+\label{eq:argmin}
+\end{equation}
+With a sparse palette this produces \emph{posterization}: smooth gradients collapse into flat regions with visible boundaries~\cite{heckbert}. Error diffusion, introduced by Floyd and Steinberg~\cite{floyd}, reduces posterization by computing the quantization error $\vect{e} = \vect{v} - \vect{p}_{i^{*}}$ and adding fractions 7/16, 3/16, 5/16 and 1/16 of it to four neighbors that have not yet been processed. Neighboring pixels then alternate between palette colors so that their local average approaches the original color. The price is a high-frequency pattern that is visible at close range.
+
+\subsection{Integer Square Root by Newton's Method}
+Newton's method applied to $g(x) = x^2 - n$ gives the iteration $x_{k+1} = (x_k + n/x_k)/2$. In integer arithmetic with floor division the iteration becomes
+\begin{equation}
+x_{k+1} = \left\lfloor \frac{x_k + \lfloor n/x_k \rfloor}{2} \right\rfloor,
+\label{eq:newton}
+\end{equation}
+which decreases monotonically from any starting value $x_0 \ge \lfloor\sqrt{n}\rfloor$; the first $x_k$ for which $x_{k+1} \ge x_k$ equals $\lfloor\sqrt{n}\rfloor$~\cite{crandall}. Moreover, one integer Newton step from any positive value never falls below $\lfloor\sqrt{n}\rfloor$, which gives a safe starting point.
+
+\subsection{Minecraft Maps and the Command System}
+A map at scale 1:1 covers a $128\times128$ block area aligned to a fixed grid whose cells start at coordinates $-64 + 128k$ on both horizontal axes~\cite{mcmap}. For every column the map stores the color of the topmost block. Each block type has one of 61 base colors; the drawn color is the base color multiplied by 180/255, 220/255 or 255/255 when the block is lower than, level with, or higher than the block directly to its north~\cite{mcmap}. (A fourth multiplier, 135/255, cannot be produced by terrain.) Water is excluded in this work because its shade depends on water depth, leaving 60 base colors: 60 colors on flat ground and 180 when heights are varied, a technique called \emph{staircasing}.
+
+Data packs extend a world with functions, text files of commands executed in one game tick~\cite{mcfunc,mcpack}. Scoreboard objectives hold signed 32-bit integers and support assignment, addition, subtraction, multiplication, division rounded down, modulo, minimum and maximum between two scores~\cite{mcscore}. Arbitrary structured data can be kept in command storage and copied to and from scores. Since Java Edition 1.20.2, a function line beginning with \texttt{\$} is a \emph{macro} whose \texttt{\$(name)} placeholders are substituted with values from a storage compound before execution, which makes indexed access to lists possible~\cite{mcfunc}. A single tick may execute at most 65\,536 commands by default; work beyond that must be spread over several ticks.
+
+\section{Design and Implementation}
+
+\subsection{System Overview}
+The system consists of a small Python preprocessor and a data pack (Fig.~\ref{fig:pipeline}). The preprocessor only resizes the image to $128\times128$ pixels and writes the raw sRGB triples into a function file, together with the lookup tables and the palette. Every step that involves color arithmetic runs inside the game. A command block or a chat command starts the process; the data pack aligns the origin to the map grid, converts every palette entry and every pixel to CIELAB, finds the nearest palette color, optionally diffuses the error, and places the chosen block.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.82\columnwidth]{fig1_pipeline.png}
+\caption{Processing pipeline. Only the first stage runs outside Minecraft; all color arithmetic is executed by data pack functions using 32-bit scoreboard integers.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Fixed-Point Representation}
+All real quantities are stored as integers multiplied by a fixed scale (Table~\ref{tab:skala}). Linear RGB values, the matrix coefficients, XYZ values and $f(t)$ use the scale $10^4$; $\Lab{L}$, $\Lab{a}$ and $\Lab{b}$ use the scale $10^2$. The two non-linear functions are replaced by lookup tables: the gamma table has one entry per 8-bit value, and the table for $f$ samples $t$ at 4001 points $t_j = j/4000$. The table size was chosen by measuring the conversion error on a $52^3$ grid of sRGB colors: 1001 entries gave a maximum error of 4.2~$\Delta E$, 2001 entries 1.96~$\Delta E$, and 4001 entries 1.12~$\Delta E$.
+
+\begin{table}[t]
+\caption{Fixed-Point Scales}
+\label{tab:skala}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcc}
+\toprule
+Quantity & Scale & Range (scaled)\\
+\midrule
+Linear RGB, $f(t)$ & $10^4$ & $0 \dots 10\,000$\\
+Matrix $\vect{M}$ & $10^4$ & $193 \dots 7152$\\
+$X$, $Y$, $Z$ & $10^4$ & $0 \dots 10\,888$\\
+LUT index for $f$ & 4000 & $0 \dots 4000$\\
+$\Lab{L}$, $\Lab{a}$, $\Lab{b}$ & $10^2$ & $-12\,800 \dots 12\,700$\\
+$\Delta E^2$ (search) & $10^4$ & $< 5.5\times10^8$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Overflow was checked explicitly. The largest intermediate value in the matrix product is $10^4 \times 9503 < 10^8$. In the nearest-color search, the palette spans $-7390 \le \Lab{a} \le 8005$ and $-6846 \le \Lab{b} \le 7910$ (scaled), so the squared distance between a pixel and a palette color stays below $5.5\times10^8$; with the clamping applied during dithering (Section~\ref{sec:dither}) it stays below $1.1\times10^9$. Both values are within the signed 32-bit limit of about $2.1\times10^9$.
+
+\subsection{Matrix--Vector Product on the Scoreboard}
+After the three gamma lookups the linear RGB vector is held in three scores. Each row of \eqref{eq:matriks} is computed as a running sum of products: the first coefficient times $R_{\mathrm{lin}}$ is assigned to the result, the other two products are added, and the sum is divided by $10^4$. Twenty-seven scoreboard operations therefore implement the full matrix--vector product. The XYZ components are then converted into table indices with rounding,
+\begin{equation*}
+j = \left\lfloor \frac{4000X + X_n/2}{X_n} \right\rfloor,
+\end{equation*}
+clamped to $[0, 4000]$ with the minimum and maximum operators, and used for three macro lookups of $f$. In the chosen scales, \eqref{eq:L}--\eqref{eq:b} become
+\begin{align*}
+\Lab{L} &= \left\lfloor \frac{116 f_y}{100} \right\rfloor - 1600,\\
+\Lab{a} &= 5(f_x - f_y),\\
+\Lab{b} &= 2(f_y - f_z),
+\end{align*}
+which require only integer multiplication and division.
+
+As a worked example, take sRGB $(200, 100, 50)$. The gamma table gives the linear vector $(5776, 1274, 319)$. Multiplying by the scaled matrix and dividing by $10^4$ gives $(X, Y, Z) = (2895, 2162, 566)$. The table indices are 1218, 865 and 208, and the table returns $f_x = 6728$, $f_y = 6002$ and $f_z = 3733$. Hence $\Lab{L} = \lfloor 116\cdot6002/100 \rfloor - 1600 = 5362$, $\Lab{a} = 5\cdot726 = 3630$ and $\Lab{b} = 2\cdot2269 = 4538$, i.e., $(53.62, 36.30, 45.38)$.
+
+A test command converts one color and prints the result. For this color the game reports exactly these values, identical to the Python model of the same integer arithmetic and within 0.01 of the double-precision values $(53.630, 36.306, 45.380)$. The nearest staircase palette entry is orange concrete at the middle brightness, sRGB $(186, 109, 44)$ with CIELAB $(5354, 2550, 4746)$. The squared distance is $8^2 + 1080^2 + 208^2 = 1\,209\,728$ in the scaled units, i.e., $\Delta E = 11.0$, which matches the output of the game (Fig.~\ref{fig:uji}). The difference is dominated by the $\Lab{a}$ component: the pixel is redder than any orange block in the palette.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig2_uji.png}
+\caption{In-game output of the test function for sRGB (200, 100, 50): CIELAB values scaled by 100, the chosen block and the squared distance.}
+\label{fig:uji}
+\end{figure}
+
+\subsection{Nearest-Color Search}
+At load time the data pack converts all 180 palette colors with the same function and stores their CIELAB vectors together with the block identifier and the shade index. For each pixel a working copy of the palette list is traversed by a recursive function that reads the first entry, computes the three differences, squares and sums them, records the entry if the sum is strictly smaller than the best so far, and removes the entry. This is a direct implementation of \eqref{eq:argmin} with $\Delta E^2$ as the key. Ties are resolved in favor of the first palette entry, exactly as in the Python model, so both produce identical choices.
+
+\subsection{Staircasing}
+In staircase mode the chosen palette entry also fixes the shade index $s \in \{0, 1, 2\}$. Pixels of a map column are processed from north to south and the height is updated as $y \leftarrow y + s - 1$, so a darker shade places the block one level lower than its northern neighbor and a brighter shade one level higher. A reference block is placed one block north of the image so that the first row also has a neighbor to compare against. To make this possible the preprocessor writes the pixels in column-major order. Flat mode uses only the 60 middle-shade colors and keeps $y$ constant.
+
+\subsection{Error Diffusion Variants}
+\label{sec:dither}
+Because pixels are processed column by column, the Floyd--Steinberg kernel is transposed: 7/16 of the error goes to the next pixel in the same column and 3/16, 5/16 and 1/16 go to the pixels at $z-1$, $z$ and $z+1$ of the next column. Two buffers of $H+2$ error vectors hold the current and next column, with an offset of one so that the neighbors at $z-1$ and $z+1$ always exist. Before the search, the incoming error is added to the pixel vector and the result is clamped to $0 \le \Lab{L} \le 100$ and $-128 \le \Lab{a}, \Lab{b} \le 127$. After the search, the error vector is $\vect{e} = \vect{v} - \vect{p}_{i^{*}}$. Three variants are implemented.
+
+\emph{Full diffusion} spreads $\vect{e}$ unchanged. \emph{Lightness diffusion} spreads its orthogonal projection onto the $\Lab{L}$ axis, $(e_L, 0, 0)$, on the assumption that chromatic error is what produces colored speckles in near-neutral regions. \emph{Length limiting} rescales the error whenever $\|\vect{e}\|$ exceeds a threshold $T$:
+\begin{equation}
+\vect{e} \leftarrow \vect{e}\cdot\frac{T}{\|\vect{e}\|}, \qquad \text{if } \|\vect{e}\| > T.
+\label{eq:batas}
+\end{equation}
+The comparison $\|\vect{e}\| > T$ is made between squares, $\vect{e}\cdot\vect{e} > T^2$, so a square root is needed only when the vector is actually rescaled. It is then computed with the iteration \eqref{eq:newton} starting from
+\begin{equation*}
+x_0 = \left\lfloor \frac{T + \lfloor n/T \rfloor}{2} \right\rfloor,
+\end{equation*}
+which is at least $\lfloor\sqrt{n}\rfloor$ as required. The rescaling keeps the direction of $\vect{e}$ and reduces its length to $T$. Length limiting and lightness diffusion can be combined.
+
+\subsection{Scheduling Under the Command Limit}
+Without dithering, one pixel costs about 15 commands per palette entry, i.e., about 1\,000 commands in flat mode and 2\,700 in staircase mode. The data pack processes 40 pixels per tick in flat mode and 14 in staircase mode and reschedules itself for the next tick. To verify that this stays below the limit of 65\,536, the functions were executed in a command-level emulator written for this work; the largest number of commands in one tick was 44\,773, reached with dithering and length limiting enabled. A full map therefore takes about 410 ticks (20.5~s) in flat mode and about 1\,171 ticks (58.6~s) in staircase mode at the nominal rate of 20 ticks per second. Chunks in the target area are force-loaded for the duration of the build so that blocks can be placed even when the player is far away.
+
+\section{Experiments and Discussion}
+
+\subsection{Setup}
+Three test images were used: a synthetic gradient with two solid shapes, which covers a wide range of hues; a portrait with a saturated blue background; and a photograph dominated by white and grey. All were resized to $128\times128$ pixels. For each image and each method the following metrics were computed against the original in double-precision CIELAB: mean per-pixel $\Delta E$; $\Delta E$ after applying a Gaussian blur with $\sigma = 1$ pixel to both images (\emph{blurred} $\Delta E$), which approximates viewing from a distance where neighboring pixels merge; and \emph{chroma noise}, the mean distance in the $(\Lab{a}, \Lab{b})$ plane between a result and its own blurred version, which measures colored speckle. Quantization results were computed with a Python model that reproduces the integer operations of the data pack; the emulator confirmed for all mode and dithering combinations that the data pack places exactly the same blocks as the model, and in-game builds were inspected visually. The tests ran on Minecraft: Java Edition 26.3 with data pack format 121.0.
+
+\subsection{Accuracy of the Fixed-Point Conversion}
+Table~\ref{tab:fixed} compares the fixed-point CIELAB vectors with double-precision vectors computed from \eqref{eq:gamma}--\eqref{eq:b}. The mean deviation is at most 0.16~$\Delta E$ and the maximum 1.22~$\Delta E$, well below the just-noticeable difference. The largest deviations occur in very dark colors, where $f$ switches to its linear segment and the table spacing is coarse relative to the slope. Because the deviation is small, fewer than 0.7\% of the pixels are assigned to a different palette color than with double-precision matching; these are pixels that lie almost equidistant from two palette colors.
+
+\begin{table}[t]
+\caption{Fixed-Point Versus Double-Precision Conversion}
+\label{tab:fixed}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccc}
+\toprule
+Image & Mean $\Delta E$ & Max $\Delta E$ & Diff.\ flat & Diff.\ stair\\
+\midrule
+Gradient & 0.064 & 0.400 & 0.29\% & 0.68\%\\
+Portrait & 0.159 & 1.221 & 0.44\% & 0.53\%\\
+White photo & 0.039 & 0.729 & 0.08\% & 0.55\%\\
+\bottomrule
+\end{tabular}\\[1mm]
+\footnotesize\emph{Diff.: share of pixels mapped to a different palette color than with double-precision CIELAB.}
+\end{table}
+
+\subsection{Color Space and Palette Size}
+Table~\ref{tab:ruang} shows the mean $\Delta E$ when the nearest color is selected by Euclidean distance in RGB and in CIELAB. Matching in CIELAB is better in all six cases. The improvement is largest for the gradient (17\% flat, 23\% staircase), whose saturated hues are where RGB distance and perceived difference disagree most, and smallest for the white photograph (3\% and 8\%), whose colors lie close to the neutral axis where both spaces behave similarly. Fig.~\ref{fig:gradien} shows the effect on the gradient: RGB matching turns the green lower region into olive and grey-teal tones and merges the violet corner into a flat blue, whereas CIELAB matching keeps green and violet distinct.
+
+\begin{table}[t]
+\caption{Mean $\Delta E$ of Nearest-Color Matching}
+\label{tab:ruang}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccc}
+\toprule
+Image & Flat RGB & Flat Lab & Stair RGB & Stair Lab\\
+\midrule
+Gradient & 21.07 & 17.42 & 19.03 & 14.60\\
+Portrait & 12.45 & 10.94 & 11.38 & 9.80\\
+White photo & 4.74 & 4.59 & 3.14 & 2.89\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig3_gradien.png}
+\caption{Gradient test image quantized to the 60-color flat palette: (a) original, (b) nearest color in RGB, (c) nearest color in CIELAB.}
+\label{fig:gradien}
+\end{figure}
+
+Staircasing lowers the CIELAB error by 16\% for the gradient, 10\% for the portrait and 37\% for the white photograph. The large gain for the last image has a simple geometric cause. In flat mode every color is multiplied by 220/255, so the brightest available color is $(220, 220, 220)$ with $\Lab{L} = 87.8$, and the white sweater and wall cannot be reached at all. Staircasing adds the full-brightness shade, whose white reaches $\Lab{L} = 100$, and two extra grey levels near every neutral color. Figs.~\ref{fig:model}(b) and \ref{fig:model}(c) show the difference, and Figs.~\ref{fig:ingame}(a) and \ref{fig:ingame}(b) show the same two builds in the game: the flat result breaks the wall into large uniform patches, while the staircase result preserves its texture and the shading of the face.
+
+\subsection{Error Diffusion}
+Table~\ref{tab:dither} lists the results of the dithering variants in staircase mode with $T = 10~\Delta E$. Full Floyd--Steinberg diffusion increases the per-pixel error for every image, as expected, because it deliberately chooses colors farther from the pixel so that the neighborhood average becomes more accurate. The blurred $\Delta E$ shows that this works: it falls from 2.21 to 0.97 for the white photograph ($-56\%$), from 13.82 to 9.76 for the gradient and from 8.86 to 8.09 for the portrait. The cost is chroma noise, which rises four- to nine-fold. On near-neutral areas the effect is very visible (Fig.~\ref{fig:model}(d); Fig.~\ref{fig:ingame}(c) shows the same effect in the in-game build): the palette greys are not exactly neutral, small chromatic errors accumulate, and pixels in the white sweater are occasionally pushed to green, pink or cyan blocks.
+
+\begin{table}[t]
+\caption{Dithering Variants, Staircase Palette}
+\label{tab:dither}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccc}
+\toprule
+Image / method & $\Delta E$ & Blurred $\Delta E$ & Chroma noise\\
+\midrule
+\multicolumn{4}{l}{\emph{Gradient}}\\
+\quad No dithering & 14.60 & 13.82 & 1.91\\
+\quad Full FS & 23.17 & 9.76 & 17.79\\
+\quad Lightness FS & 15.95 & 14.03 & 3.59\\
+\quad Full FS, $\|\vect{e}\|\le10$ & 15.42 & 11.80 & 6.40\\
+\quad Lightness FS, $\|\vect{e}\|\le10$ & 15.22 & 13.78 & 2.85\\
+\midrule
+\multicolumn{4}{l}{\emph{Portrait}}\\
+\quad No dithering & 9.80 & 8.86 & 1.67\\
+\quad Full FS & 12.92 & 8.09 & 6.80\\
+\quad Lightness FS & 11.02 & 9.67 & 1.95\\
+\quad Full FS, $\|\vect{e}\|\le10$ & 10.53 & 7.39 & 4.11\\
+\quad Lightness FS, $\|\vect{e}\|\le10$ & 10.91 & 9.61 & 1.91\\
+\midrule
+\multicolumn{4}{l}{\emph{White photo}}\\
+\quad No dithering & 2.89 & 2.21 & 0.63\\
+\quad Full FS & 4.57 & 0.97 & 2.66\\
+\quad Lightness FS & 3.20 & 1.92 & 0.86\\
+\quad Full FS, $\|\vect{e}\|\le10$ & 4.05 & 1.12 & 2.06\\
+\quad Lightness FS, $\|\vect{e}\|\le10$ & 3.20 & 1.92 & 0.86\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Projecting the error onto the lightness axis removes most of this noise: chroma noise drops to 0.86, 1.95 and 3.59, three to five times lower than with full diffusion and close to the undithered result, while the luminance gradient is still smoothed. For the white photograph lightness diffusion keeps part of the gain in blurred $\Delta E$ (1.92 against 2.21). For the portrait, however, the blurred $\Delta E$ becomes worse than without dithering (9.67 against 8.86), because the strongly saturated background and tie produce chromatic errors that are no longer compensated by neighbors. Projection is therefore suited to images that are close to neutral.
+
+Limiting the length of the error vector behaves as an intermediate setting. It removes the large error vectors that arise when a pixel has no nearby palette color and that would otherwise push many neighbors far away from their own color. For the portrait it gives the lowest blurred $\Delta E$ of all methods (7.39) while lowering chroma noise by 40\% relative to full diffusion. Combined with the projection, the limit has almost no further effect, since lightness errors are rarely larger than 10~$\Delta E$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig4_model.png}
+\caption{White photograph converted by the Python model of the data pack: (a) original, (b) flat palette, (c) staircase palette, (d) staircase with full Floyd--Steinberg diffusion, (e) with lightness diffusion, (f) with full diffusion and $\|\vect{e}\| \le 10~\Delta E$.}
+\label{fig:model}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig5_ingame.png}
+\caption{Maps of in-game builds of the white photograph in Minecraft 26.3: (a) flat palette, (b) staircase palette, (c) staircase palette with full Floyd--Steinberg diffusion.}
+\label{fig:ingame}
+\end{figure}
+
+\subsection{Limitations}
+Several limitations remain. The resolution of $128\times128$ pixels removes small details such as text, independently of the color method. $\Delta E^{*}_{ab}$ is only approximately uniform; the visible flattening of skin tones in the portrait suggests that a weighted difference such as CIEDE2000~\cite{ciede2000} may choose better colors, although its evaluation would require more commands per palette entry. The error diffusion is a sequential greedy procedure, and because rounding differences propagate, up to 46\% of the pixels of a dithered result differ between the fixed-point and the double-precision versions even though the blurred $\Delta E$ of both is almost the same. Staircasing is unconstrained, so a long run of dark or bright shades can move a column by up to 128 blocks vertically. Finally, held maps are tinted by the in-game lighting, so screenshots for comparison should be taken in daylight.
+
+\section{Conclusion}
+A complete image-to-map-art converter can run inside an unmodified Minecraft world using only command functions and 32-bit integer scoreboards. The sRGB-to-CIELAB conversion is expressed as two table lookups around a $3\times3$ matrix--vector product, and the nearest palette color is found by minimizing the squared Euclidean distance, so neither floating-point arithmetic nor a square root is needed in the main path. With the chosen scales the fixed-point conversion stays within 0.16~$\Delta E$ on average of double-precision conversion.
+
+The experiments confirm three points. First, Euclidean distance in CIELAB is a better selection criterion than in RGB, with a 3--23\% lower mean error. Second, the staircase palette is the most effective single improvement, especially for bright and near-neutral images whose colors lie outside the flat palette. Third, error diffusion is a trade-off rather than a uniform improvement: it improves accuracy at viewing distance but adds noise, and simple vector operations applied to the error (projection onto the lightness axis and limiting its length, the latter using an integer Newton square root) let the user choose where on that trade-off the result should lie. Future work includes a perceptually weighted distance, height-constrained staircasing, and support for images that span several maps.
+
+\section*{Source Code}
+The data pack, the Python tools, the experiment results and the LaTeX source of this paper are available at \colorbox{yellow}{\url{https://github.com/[username]/mapart-cielab}}.
+
+\section*{Acknowledgment}
+The author thanks the lecturers of IF2123 Linear Algebra and Geometry at Institut Teknologi Bandung for the course material and for the opportunity to write this paper.
+
+\begin{thebibliography}{14}
+\bibitem{anton} H. Anton and C. Rorres, \emph{Elementary Linear Algebra: Applications Version}, 11th ed. Hoboken, NJ, USA: Wiley, 2014.
+\bibitem{munir} R. Munir, ``IF2123 Aljabar Linier dan Geometri,'' course website, Institut Teknologi Bandung. [Online]. Available: \url{https://informatika.stei.itb.ac.id/~rinaldi.munir/Algeo/2025-2026/algeo25-26.htm} (accessed Dec. 1, 2026).
+\bibitem{srgb} \emph{Multimedia Systems and Equipment -- Colour Measurement and Management -- Part 2-1: Colour Management -- Default RGB Colour Space -- sRGB}, IEC 61966-2-1:1999, International Electrotechnical Commission, 1999.
+\bibitem{cie} CIE, \emph{Colorimetry}, 3rd ed., CIE Publication 15:2004. Vienna, Austria: Commission Internationale de l'\'Eclairage, 2004.
+\bibitem{ciede2000} G. Sharma, W. Wu, and E. N. Dalal, ``The CIEDE2000 color-difference formula: Implementation notes, supplementary test data, and mathematical observations,'' \emph{Color Res. Appl.}, vol. 30, no. 1, pp. 21--30, 2005.
+\bibitem{sharma} G. Sharma, Ed., \emph{Digital Color Imaging Handbook}. Boca Raton, FL, USA: CRC Press, 2003.
+\bibitem{heckbert} P. Heckbert, ``Color image quantization for frame buffer display,'' \emph{Comput. Graph.}, vol. 16, no. 3, pp. 297--307, 1982.
+\bibitem{floyd} R. W. Floyd and L. Steinberg, ``An adaptive algorithm for spatial greyscale,'' \emph{Proc. Soc. Inf. Display}, vol. 17, no. 2, pp. 75--77, 1976.
+\bibitem{crandall} R. Crandall and C. Pomerance, \emph{Prime Numbers: A Computational Perspective}, 2nd ed. New York, NY, USA: Springer, 2005.
+\bibitem{mcmap} Minecraft Wiki, ``Map item format.'' [Online]. Available: \url{https://minecraft.wiki/w/Map_item_format} (accessed Dec. 1, 2026).
+\bibitem{mcfunc} Minecraft Wiki, ``Function (Java Edition).'' [Online]. Available: \url{https://minecraft.wiki/w/Function_(Java_Edition)} (accessed Dec. 1, 2026).
+\bibitem{mcscore} Minecraft Wiki, ``Commands/scoreboard.'' [Online]. Available: \url{https://minecraft.wiki/w/Commands/scoreboard} (accessed Dec. 1, 2026).
+\bibitem{mcpack} Minecraft Wiki, ``Data pack.'' [Online]. Available: \url{https://minecraft.wiki/w/Data_pack} (accessed Dec. 1, 2026).
+\bibitem{lindbloom} B. Lindbloom, ``RGB/XYZ matrices.'' [Online]. Available: \url{http://www.brucelindbloom.com/index.html?Eqn_RGB_XYZ_Matrix.html} (accessed Dec. 1, 2026).
+\end{thebibliography}
+
+\section*{Pernyataan}
+Dengan ini saya menyatakan bahwa makalah yang saya tulis ini adalah tulisan saya sendiri, bukan saduran, atau terjemahan dari makalah orang lain, dan bukan plagiasi.
+
+\begin{flushright}
+Bandung, 15 Desember 2026\\[1mm]
+\includegraphics[width=2.5cm]{ttd.png}\\
+Zidane Uland Fakhry 13525132
+\end{flushright}
+
+\end{document}
