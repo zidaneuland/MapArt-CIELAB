@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# keluaran LaTeX
+makalah/latex/*.aux
+makalah/latex/*.log
+makalah/latex/*.out
+makalah/latex/*.synctex.gz
+makalah/latex/*.fdb_latexmk
+makalah/latex/*.fls
+
+# file sementara Word
+~$*.docx
