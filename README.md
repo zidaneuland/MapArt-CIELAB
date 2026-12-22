@@ -7,7 +7,8 @@ Proyek ini adalah bagian dari makalah IF2123 Aljabar Linier dan Geometri, Instit
 > **In-Game Image-to-Map Art Conversion in Minecraft: Vector Distance-Based Color Quantization in CIELAB Space Using Command Blocks**
 > Zidane Uland Fakhry (13525132)
 
-Makalah tersedia di folder [`makalah/`](makalah/) dalam format Word dan LaTeX.
+- Makalah: [`makalah/`](makalah/) (PDF, Word, dan LaTeX)
+- Video: [youtu.be/0pwUc0mqqr4](https://youtu.be/0pwUc0mqqr4)
 
 ## Isi repositori
 
@@ -31,8 +32,9 @@ tools/
   hasil/                      hasil eksperimen untuk gambar contoh
 contoh/                       gambar uji
 makalah/
-  Makalah_Algeo_MapArt.docx   makalah (Word)
-  latex/                      sumber LaTeX makalah (IEEEtran) beserta gambarnya
+  13525132_Zidane Uland Fakhry_Makalah.pdf    makalah (PDF)
+  13525132_Zidane Uland Fakhry_Makalah.docx   makalah (Word)
+  latex/                                      sumber LaTeX (IEEEtran) beserta gambarnya
 ```
 
 ## Persiapan
